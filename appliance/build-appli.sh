@@ -260,7 +260,7 @@ chroot "$R" /usr/sbin/kuvago-ctl version | grep -qxF "$V" \
 # signatures des paquets de micrologiciels : outils du socle, permis au service ; Hyper-V par WinRM
 for f in /usr/bin/gpg /usr/bin/gpgv; do
   [ -x "$R$f" ] || { echo "image : $f absent" >&2; exit 1; }
-  grep -q "^ExecPaths=.* $f " "$R/etc/systemd/system/kuvago.service" || { echo "kuvago.service : $f interdit" >&2; exit 1; }
+  grep -Eq "^ExecPaths=(.* )?$f( |$)" "$R/etc/systemd/system/kuvago.service.d/kuvago.conf" || { echo "kuvago.service : $f interdit" >&2; exit 1; }
 done
 chroot "$R" /bin/sh -c 'PYTHONPATH=/usr/lib/kuvago/site-packages python3 -B -c "import pypsrp.wsman, pypsrp.powershell"' \
   || { echo "image : pypsrp non importable" >&2; exit 1; }
