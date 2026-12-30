@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+/dist/
+/build/
+/.local/
+/donnees/
+deploiement/.env
+deploiement/donnees/
+*.sqlite*
+# clés et secrets : jamais dans le dépôt (les certificats de test sont générés à la volée)
+*.key
+*.pem
+*.p12
+*.pfx
+*secret*.asc
+secring.*
+secrets.env
+.venv-debian13/
+/demo-donnees/
+# cookies des essais locaux (curl -c)
+/cj*.txt
+dist/

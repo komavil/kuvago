@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# kuvago — déploiement autonome (Docker Compose v2) : cp .env.exemple .env ; docker compose up -d
+# Image publique ghcr.io/komavil/kuvago (amd64). Mise à jour : docker compose pull && docker compose up -d,
+# ou le bouton de la page Mises à jour (service ksocle-maj, profil maj, plus bas).
+# Interface : http://127.0.0.1:${KUVAGO_PORT_HTTP} (HTTP clair : mettre un reverse-proxy TLS devant ; pour écouter
+# sur toutes les cartes, KUVAGO_ECOUTE_HTTP=0.0.0.0 en connaissance de cause).
+# Premier accès : assistant de premier démarrage, code d'enrôlement dans `docker logs kuvago` (ou compte créé depuis
+# le secret kuvago_admin_password). Secours : docker exec kuvago kuvago-ctl reset-admin
+# Clé maîtresse du coffre (identifiants des équipements inventoriés) : créée dans <données>/secrets/ au premier
+# démarrage, ou fournie par le secret kuvago_cle_maitre (KUVAGO_CLE_MAITRE_FILE).
+name: kuvago
+services:
+  kuvago-init:                     # une fois : donne le dossier de données à l'utilisateur non-root du conteneur
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    command: ["sh", "-c", "mkdir -p /data && chown 1000:1000 /data && chmod 700 /data"]
+    volumes:
+    - ${KUVAGO_DONNEES:-./donnees}:/data
+    network_mode: none
+    restart: "no"
+  kuvago:
+    image: ghcr.io/komavil/kuvago:${KUVAGO_VERSION:-latest}
+    container_name: kuvago
+    # nom d'hôte stable : il entre dans le nom des fichiers de sauvegarde (.kbak) et dans leur rétention
+    hostname: ${KUVAGO_HOSTNAME:-kuvago}
+    restart: unless-stopped
+    depends_on:
+      kuvago-init:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      KUVAGO_ADRESSE_ANNONCEE: ${KUVAGO_ADRESSE_ANNONCEE:-}
+      KUVAGO_CLE_PASSERELLE: ${KUVAGO_CLE_PASSERELLE:-}
+      # ou depuis un secret Docker (variable ci-dessus laissée vide ; décommenter aussi secrets: plus bas) :
+      # KUVAGO_CLE_PASSERELLE_FILE: /run/secrets/kuvago_cle_passerelle
+      # KUVAGO_CLE_MAITRE_FILE: /run/secrets/kuvago_cle_maitre
+      KUVAGO_DEPOT_MAJ: ${KUVAGO_DEPOT_MAJ-komavil/kuvago}
+      KUVAGO_ADMIN_USER: ${KUVAGO_ADMIN_USER:-kuvago-admin}
+      KUVAGO_ADMIN_TOTP: ${KUVAGO_ADMIN_TOTP:-false}
+      KUVAGO_LANGUE: ${KUVAGO_LANGUE:-en}
+      # reverse-proxy TLS devant : son adresse (en-têtes X-Forwarded-For / -Proto acceptés de lui seul)
+      FORWARDED_ALLOW_IPS: ${KUVAGO_PROXY_IPS:-127.0.0.1}
+      # compte administrateur créé sans assistant depuis un secret Docker (décommenter aussi secrets: plus bas) :
+      # KUVAGO_ADMIN_PASSWORD_FILE: /run/secrets/kuvago_admin_password
+    volumes:
+    - ${KUVAGO_DONNEES:-./donnees}:/data   # bases, coffre (secrets/), dépôt des paquets, sauvegardes locales
+    - ksocle-maj-jeton:/run/ksocle-maj:ro     # jeton du service de mise à jour (profil maj), jamais le socket
+    tmpfs:
+    - /tmp:size=64m,mode=1777
+    read_only: true
+    ports:
+    - ${KUVAGO_ECOUTE_HTTP:-127.0.0.1}:${KUVAGO_PORT_HTTP:-8105}:8080
+    # secrets:
+    # - kuvago_admin_password
+    # - kuvago_cle_passerelle
+    # - kuvago_cle_maitre
+    mem_limit: 512m
+    pids_limit: 128
+    networks:
+    - default
+    - maj
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+  # ---------------------------------------------------------------- mise à jour par le bouton (désactivée par défaut)
+  # Activer : docker compose --profile maj up -d   (ou COMPOSE_PROFILES=maj dans .env). Sans elle, la page Mises à
+  # jour affiche « version X disponible » et la commande docker compose pull && docker compose up -d.
+  # Seul ksocle-maj-proxy monte le socket Docker (le « :ro » d'un socket ne limite pas l'API : c'est le proxy qui
+  # filtre méthode, chemin, requête et corps, pour ce projet, ce dépôt et ces services seulement) ; ksocle-maj ne sait
+  # que passer les conteneurs « kuvago » de ce projet à une version plus récente de ghcr.io/komavil/kuvago,
+  # vérifier leur santé et revenir en arrière ; kuvago ne lui parle qu'avec le jeton du volume ksocle-maj-jeton.
+  ksocle-maj-init:                  # une fois : volume du jeton à l'utilisateur de ksocle-maj
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    profiles: [maj]
+    command: ["sh", "-c", "chown 10001:10001 /run/ksocle-maj && chmod 755 /run/ksocle-maj"]
+    volumes:
+    - ksocle-maj-jeton:/run/ksocle-maj
+    network_mode: none
+    cap_drop:
+    - ALL
+    cap_add:
+    - CHOWN
+    - FOWNER
+    security_opt:
+    - no-new-privileges:true
+    restart: "no"
+  ksocle-maj:
+    image: ghcr.io/komavil/ksocle-maj:0.1.1
+    profiles: [maj]
+    restart: unless-stopped
+    depends_on:
+      ksocle-maj-init:
+        condition: service_completed_successfully
+      ksocle-maj-proxy:
+        condition: service_healthy
+    environment:
+      KSOCLE_MAJ_PROJET: kuvago
+      KSOCLE_MAJ_DEPOT: ghcr.io/komavil/kuvago
+      KSOCLE_MAJ_SERVICES: kuvago
+      KSOCLE_MAJ_SOURCE: https://github.com/komavil/kuvago
+      KSOCLE_MAJ_DOCKER: tcp://ksocle-maj-proxy:2375
+      KSOCLE_MAJ_DELAI_SANTE: "${KSOCLE_MAJ_DELAI_SANTE:-300}"
+    volumes:
+    - ksocle-maj-jeton:/run/ksocle-maj
+    networks:
+    - maj
+    - maj-docker
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 32
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+  ksocle-maj-proxy:                 # proxy filtrant du socket (même image, python -m ksocle_maj proxy)
+    image: ghcr.io/komavil/ksocle-maj:0.1.1
+    profiles: [maj]
+    restart: unless-stopped
+    command: ["python", "-m", "ksocle_maj", "proxy"]
+    # groupe propriétaire du socket sur l'hôte : stat -c %g /var/run/docker.sock (KSOCLE_MAJ_GID_DOCKER dans .env)
+    user: "10001:${KSOCLE_MAJ_GID_DOCKER:-999}"
+    environment:
+      KSOCLE_MAJ_PROJET: kuvago
+      KSOCLE_MAJ_DEPOT: ghcr.io/komavil/kuvago
+      KSOCLE_MAJ_SERVICES: kuvago
+      KSOCLE_MAJ_PROXY_CLIENT: ksocle-maj
+    volumes:
+    - ${KSOCLE_MAJ_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    networks:
+    - maj-docker
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 32
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-m", "ksocle_maj", "sante-proxy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  maj:                              # appli <-> ksocle-maj, sans sortie
+    internal: true
+  maj-docker:                       # ksocle-maj <-> proxy de socket, sans sortie
+    internal: true
+volumes:
+  ksocle-maj-jeton:                 # jeton tiré par ksocle-maj à chaque démarrage, lu par l'appli (lecture seule)
+# secrets:
+#   kuvago_admin_password:
+#     file: ./kuvago_admin_password   # 12 caractères minimum, chmod 600 ; lu une seule fois au premier démarrage
+#   kuvago_cle_passerelle:
+#     file: ./kuvago_cle_passerelle   # chmod 600, une seule ligne
+#   kuvago_cle_maitre:
+#     file: ./kuvago_cle_maitre       # chmod 600 : 64 caractères hexadécimaux (openssl rand -hex 32), à garder à part

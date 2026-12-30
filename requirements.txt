@@ -1,0 +1,17 @@
+# Dépendances de l'image Docker (versions figées, mêmes que kisk à la même date). L'appliance immuable prend les
+# paquets Debian 13 équivalents, sauf cryptography / cffi / smbprotocol / pyspnego (roues figées par empreinte,
+# appliance/build-appli.sh).
+fastapi==0.168.3
+uvicorn==0.58.0
+httpx==0.29.0
+cryptography==51.0.1
+PyJWT[crypto]==2.15.1
+ldap3==2.9.1
+qrcode==8.3.1
+PyYAML==6.0.2
+# sauvegarde de l'application (.kbak) : compression, destinations SMB 2/3 et SFTP (NFS : libnfs du système)
+zstandard==0.26.0
+smbprotocol==1.18.0
+paramiko==5.1.0
+# Hyper-V par WinRM (HTTPS 5986) : PowerShell Remoting (PSRP) sur WS-Management, NTLM / Kerberos par pyspnego
+pypsrp==0.10.0

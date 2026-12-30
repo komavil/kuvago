@@ -1,0 +1,4 @@
+#!/bin/sh
+# kuvago-ctl : console de l'appliance kuvago (root) : moteur commun ksocle.appliance, déclaration kuvago_socle. -P : pas le dossier
+# courant ; -B : rien d'écrit à côté du code ; -s : pas le site Python de l'utilisateur ; PYTHONPATH limité à la déclaration et à ksocle, jamais au code de l'appli.
+PYTHONPATH=/usr/lib/kuvago-socle:/usr/lib/kuvago/app/_vendor exec /usr/bin/python3 -B -P -s -m ksocle.appliance kuvago_socle "$@"
