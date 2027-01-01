@@ -16,3 +16,5 @@ Première version publique.
 - **Mises à jour** depuis l'interface
 - **Thème** : clair ou sombre
 - **Langues** : français, anglais
+- **Mise à jour d'un serveur** jamais interrompue par un redémarrage demandé
+- **Console** : accueil court, une langue à la fois

@@ -84,6 +84,7 @@ class Contexte:
     depot: object                                   # paquets.Depot
     fabrique_bmc: callable                          # (serveur, cible_bmc) -> pilote BMC
     fabrique_hyperviseur: callable                  # (serveur, cible_hv) -> pilote hyperviseur
+    avance: callable = lambda: None                 # étape franchie : le travail annoncé (ksocle) n'est pas figé
     alerter: callable = lambda *a, **k: None        # (cle, params) : problème remonté à la page Alertes
     horloge: Horloge = field(default_factory=Horloge)
     delais: dict = field(default_factory=lambda: dict(DELAIS))
@@ -112,6 +113,7 @@ class Execution:
     def journal(self, serveur: str, message: str, niveau: str = "info", etape: str = "") -> None:
         self.b.ecrire("INSERT INTO journal (plan_id, t, serveur, niveau, etape, message) VALUES (?,?,?,?,?,?)",
                       (self.pid, self.t(), serveur, niveau, etape, str(message)[:2000]))
+        self.ctx.avance()
 
     def arret(self) -> bool:
         r = self.b.un("SELECT arret_demande FROM plans WHERE id=?", (self.pid,))

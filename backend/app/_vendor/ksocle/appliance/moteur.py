@@ -36,7 +36,8 @@ import tempfile
 import threading
 import time
 
-from . import declaration
+from . import COMMUNS, declaration
+from .effacer import vider
 
 D = declaration()
 NOM, UID, GID, PORT_HTTPS = D.nom, D.uid, D.uid, D.port_https
@@ -65,7 +66,7 @@ SYSTEME = os.path.join(ETC, 'systeme.json')
 ALERTES = os.path.join(ETC, 'socle-alertes.json')
 CONFIRMATION = os.path.join(ETC, 'confirmation.json')
 ADMIN_INITIAL = os.path.join(ETC, 'admin-initial.json')
-CODE = os.path.join(RUN, 'enrolement.json')          # en RAM : dernier code d'enrôlement connu, pour la bannière
+CODE = os.path.join(RUN, 'enrolement.json')          # en RAM : dernier code de premier accès connu, pour la bannière
 INSTALLATION = 'installation.json'
 SETUP_REFUSE = os.path.join(RUN, 'setup-refuse.json')     # en RAM : console du démarrage où le fichier a été refusé
 DONNEES_APP = os.path.join(VAR, 'data')
@@ -75,7 +76,8 @@ RESEAU_DIR = os.path.join(ETC_SYS, 'systemd', 'network')
 RESEAU_PREFIXE = f'10-{NOM}-'
 NTP_CONF = os.path.join(ETC_SYS, 'systemd', 'timesyncd.conf.d', f'{NOM}.conf')
 RSYSLOG_CONF = os.path.join(ETC_SYS, 'rsyslog.d', f'60-{NOM}-distant.conf')
-ISSUE = os.path.join(ETC_SYS, 'issue.d', f'{NOM}.issue')
+ISSUE = os.path.join(ETC_SYS, 'issue.d', f'{NOM}.issue')         # agetty : console du socle désactivée ou en panne
+ACCUEIL = os.path.join(ETC_SYS, 'issue.d', 'accueil.json')       # console du socle
 MAJ_UNIT = f'{NOM}-socle-maj'
 SERVICE = f'{NOM}.service'
 COUPURE_DIR = _p('COUPURE_DIR', f'/var/lib/{NOM}-coupure')          # état root de la coupure sur faille, hors des données
@@ -159,6 +161,10 @@ ANGLAIS = {'mise en service d\'une mise à jour en cours : réessayer dans quelq
            'mise en service d\'une mise à jour': 'update being put into service',
            'redémarrage du système en cours : réessayer dans quelques minutes': 'the system is restarting: try again in a few minutes',
            'redémarrage du système en cours': 'the system is restarting', 'travaux en cours illisibles': 'work in progress unreadable', 'mise à jour par image': 'image update', 'action du système immuable en cours': 'immutable system action in progress',
+           'écriture ou mise en service d\'une image': 'image being written or put into service',
+           ' : attendre la fin, ni extinction ni redémarrage avant (travail figé : redémarrer depuis la console)': ': wait for it to finish, no shutdown or restart before (stuck task: restart from the console)',
+           'retour de la configuration': 'configuration being restored', 'réinstallation de la machine': 'machine being reinstalled',
+           'redémarrage sur l\'autre version': 'restart on the other version',
            ' : l\'extinction l\'interromprait (à confirmer)': ': the shutdown would interrupt it (to be confirmed)',
            'extinction refusée par systemd': 'shutdown refused by systemd',
            ' : le redémarrage complet l\'interromprait (à confirmer)': ': the full restart would interrupt it (to be confirmed)',
@@ -177,7 +183,7 @@ LIBELLES: dict = {}                      # libellés rendus par `occupe`, {fr: e
 
 def _en_anglais(o):
     if isinstance(o, str):
-        for fr, en in ({**LIBELLES} | {x.fr: x.en for x in D.travaux.values()} | ANGLAIS).items():
+        for fr, en in ({**LIBELLES} | {x[0]: x[1] for x in (*D.travaux.values(), *COMMUNS.values(), *D.actions_intouchables.values())} | ANGLAIS).items():
             o = o.replace(fr, en)
         return o
     if isinstance(o, dict):
@@ -274,8 +280,9 @@ def _run(cmd: list[str], timeout: float = 60, entree=None, brut: bool = False) -
 
 # même enfermement que le service lui-même pour ce que root lance sous son compte : un fichier piégé par un service
 # compromis (base SQLite, réglages) n'est pas relu hors de cet enfermement (revue de sécurité S1-06)
+# noms de systemd-run, pas ceux d'un fichier d'unité : PrivateTmp n'y prend que oui ou non (systemd 257, bus-unit-util.c)
 ENFERMEMENT = ('NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'AmbientCapabilities=', 'ProtectSystem=strict',
-               'ProtectHome=yes', 'PrivateTmp=disconnected', 'PrivateDevices=yes', 'PrivateIPC=yes',
+               'ProtectHome=yes', 'PrivateTmpEx=disconnected', 'PrivateDevices=yes', 'PrivateIPC=yes',
                'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectKernelLogs=yes', 'ProtectControlGroups=yes',
                'ProtectClock=yes', 'ProtectHostname=yes', 'ProtectProc=invisible',
                'RestrictSUIDSGID=yes', 'RestrictNamespaces=yes', 'RestrictRealtime=yes', 'LockPersonality=yes',
@@ -284,22 +291,75 @@ ENFERMEMENT = ('NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'AmbientCapabili
                'ExecPaths=/usr/bin/python3 /usr/bin/python3.13 /usr/bin/env /usr/lib /lib -/lib64', 'UMask=0077')
 
 
+SYSTEMD_RUN, SYSTEMCTL, BUS = ['systemd-run'], ['systemctl'], '/run/dbus/system_bus_socket'
+
+
+def bus_present() -> bool:
+    """D-Bus répond : ni avant son démarrage, ni après son arrêt (sa socket peut alors exister encore, sans personne derrière)."""
+    try:
+        with socket.socket(socket.AF_UNIX) as c:
+            c.settimeout(2)
+            c.connect(BUS)
+            c.sendall(b'\0AUTH EXTERNAL ' + str(os.geteuid()).encode().hex().encode() + b'\r\n')
+            return c.recv(64).startswith(b'OK')
+    except OSError:
+        return False
+
+
+def _sans_bus(options: list[str], cmd: list[str], timeout: float, entree, brut: bool) -> subprocess.CompletedProcess:
+    """Même unité, sans D-Bus (systemd-run --wait et --pipe l'exigent) : systemd attend la fin d'une unité « oneshot », par sa
+    propre socket. Entrée, sortie et erreurs dans des fichiers de /run lus par root seul, effacés ensuite."""
+    os.makedirs(RUN, mode=0o750, exist_ok=True)
+    d = tempfile.mkdtemp(prefix='sans-bus-', dir=RUN)
+    unite = f'{NOM}-compte-{secrets.token_hex(8)}.service'
+    f = {x: os.path.join(d, x) for x in ('entree', 'sortie', 'erreurs')}
+    try:
+        for nom, chemin in f.items():
+            with os.fdopen(os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as x:
+                if nom == 'entree' and entree:
+                    x.write(entree if isinstance(entree, bytes) else entree.encode())
+        # RuntimeMaxSec ne vaut pas pour « oneshot » : TimeoutStartSec (systemd.service(5))
+        p = _run([*SYSTEMD_RUN, '--quiet', '--service-type=oneshot', '--remain-after-exit', f'--unit={unite}', '--expand-environment=no',
+                  *options, f'--property=TimeoutStartSec={int(timeout) + 5}', f'--property=StandardInput=file:{f["entree"]}',
+                  f'--property=StandardOutput=truncate:{f["sortie"]}', f'--property=StandardError=truncate:{f["erreurs"]}', '--', *cmd],
+                 timeout + 15)
+        e = dict(x.partition('=')[::2] for x in _run([*SYSTEMCTL, 'show', unite, '--property=Result,ExecMainStatus,ExecMainStartTimestampMonotonic'],
+                                                     20).stdout.splitlines())
+        if e.get('Result') == 'timeout':
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        lance, code = e.get('ExecMainStartTimestampMonotonic') not in (None, '', '0'), int(e.get('ExecMainStatus') or 0)
+        fait = p.returncode == 0 and lance and e.get('Result') == 'success' and code == 0
+        sortie, erreurs = (lire_sans_lien(f[x], 1 << 30) or b'' for x in ('sortie', 'erreurs'))
+        if not fait and not erreurs:                     # jamais lancée, ou refusée par systemd : sa raison
+            erreurs = ((p.stderr or '').strip() or f'{unite} : {e.get("Result") or "non lancée"}, code {code}').encode()
+        return subprocess.CompletedProcess(cmd, 0 if fait else code or 1, *((sortie, erreurs) if brut else
+                                                                            (x.decode('utf-8', 'replace') for x in (sortie, erreurs))))
+    finally:
+        for c in ('stop', 'reset-failed'):               # arrêtée puis oubliée, même après un délai dépassé
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                _run([*SYSTEMCTL, c, unite], 30)
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def en_compte(cmd: list[str], timeout: float = 60, entree=None, env: dict | None = None, reseau: bool = False,
               brut: bool = False) -> subprocess.CompletedProcess:
     """Commande lancée sous le compte du service (uid/gid fixes, sans groupe supplémentaire, sans privilège, environnement
     vidé), dans une unité éphémère aussi enfermée que le service : tout accès aux fichiers du compte se fait ainsi, jamais
     par root (lien symbolique posé par un service compromis). Sans dépendance par défaut : servie aussi pendant le
     démarrage et l'arrêt (/tmp en propre, « disconnected » : l'arrêt de tmp.mount, déjà demandé, ferait refuser l'unité).
-    Bornée en durée par systemd, même si l'appelant n'attend plus. Sans réseau, sauf `reseau`."""
+    Bornée en durée par systemd, même si l'appelant n'attend plus. Sans réseau, sauf `reseau`. Avant D-Bus (réinitialisation) ou
+    après son arrêt : `_sans_bus`, même enfermement."""
     ferme = ('RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',) if reseau else ('PrivateNetwork=yes', 'RestrictAddressFamilies=AF_UNIX')
     e = ['/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin', 'LC_ALL=C.UTF-8', 'HOME=/nonexistent']
     e += [f'{k}={v}' for k, v in (env or {}).items()]
     exe = D.assouplir.get('ExecPaths')                    # mêmes programmes que le service, jamais plus
     enferme = [f'ExecPaths={exe[0]}' if exe and x.startswith('ExecPaths=') else x for x in ENFERMEMENT]
-    return _run(['systemd-run', '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
-                 *((f'--uid={UID}', f'--gid={GID}') if UID else ()), '--property=DefaultDependencies=no',
-                 f'--property=RuntimeMaxSec={int(timeout) + 5}', f'--property=ReadWritePaths={DONNEES_APP}',
-                 *(f'--property={x}' for x in (*enferme, *ferme)), '--'] + e + cmd, timeout, entree, brut)
+    options = [*((f'--uid={UID}', f'--gid={GID}') if UID else ()), '--property=DefaultDependencies=no',
+               f'--property=ReadWritePaths={DONNEES_APP}', *(f'--property={x}' for x in (*enferme, *ferme))]
+    if not bus_present():
+        return _sans_bus(options, e + cmd, timeout, entree, brut)
+    return _run([*SYSTEMD_RUN, '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
+                 f'--property=RuntimeMaxSec={int(timeout) + 5}', *options, '--', *e, *cmd], timeout, entree, brut)
 
 
 def ecrire_sur(chemin: str, contenu: str, mode: int = 0o644, gid: int | None = None) -> bool:
@@ -383,6 +443,18 @@ def ecrire_env(d: dict, p: str) -> bool:
 def journal(m: str, prio: str = 'user.notice') -> None:
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
         _run(['logger', '-t', NOM, '-p', prio, m[:900]], 10)
+
+
+def raison(p, borne: int = 300) -> str:
+    """Pourquoi une commande a échoué, pour l'écran : sa dernière ligne, jamais un bout de trace Python. Tout le reste au journal."""
+    dit = p.stderr or p.stdout or ''
+    dit = dit.decode('utf-8', 'replace') if isinstance(dit, bytes) else dit
+    lignes = [x for x in (''.join(c for c in l if c.isprintable()).strip() for l in dit.splitlines()) if x]
+    if not lignes:
+        return f'code {p.returncode}'
+    for l in lignes[-40:] if len(lignes) > 1 or len(lignes[0]) > borne else ():
+        journal(f'détail : {l}', 'user.warning')
+    return lignes[-1][:borne]
 
 
 def _version() -> str:
@@ -535,7 +607,7 @@ def env_ctl() -> dict:
 
 
 def sceller_acces_console(reinitialise: bool) -> bool:
-    """Après un geste de la console (reset-admin, nouveau code d'enrôlement) : ce qu'il change entre dans la copie que la
+    """Après un geste de la console (reset-admin, nouveau code de premier accès) : ce qu'il change entre dans la copie que la
     machine garde, sinon il serait annulé au démarrage suivant (ksocle.sceau.geste_console). Lus sous le compte du service (jamais un fichier du
     disque de données ouvert par root), contrôlés et scellés ici ; partition de configuration non inscriptible : copie
     valable jusqu'à l'arrêt."""
@@ -557,7 +629,7 @@ SANS_ENROLEMENT = 3                      # ksocle.admin.ctl enroll-code : un adm
 
 
 def code_enrolement() -> str | None:
-    """Code d'enrôlement de l'interface, lu sous le compte du service ; '' : un administrateur existe ; None : on ne sait
+    """Code de premier accès de l'interface, lu sous le compte du service ; '' : un administrateur existe ; None : on ne sait
     pas (base pas encore créée, commande en échec)."""
     if not os.path.isdir(DONNEES_APP):
         return None
@@ -572,7 +644,7 @@ def code_enrolement() -> str | None:
 
 
 def banniere_bientot() -> None:
-    """Comptes changés dans l'interface : un code d'enrôlement qui ne sert plus quitte la console."""
+    """Comptes changés dans l'interface : un code de premier accès qui ne sert plus quitte la console."""
     if (lire_json_sans_lien(CODE) or {}).get('code'):
         t = threading.Timer(5, banniere)
         t.daemon = True
@@ -610,6 +682,7 @@ TITRES = {
     'socle-publication-ancienne': ('Publication ancienne : mises à jour non garanties',
                                    'Old publication: updates not guaranteed'),
     f'{NOM}-donnees': ('Disque de données absent', 'Data disk missing'),
+    f'{NOM}-reinit': ('Réinitialisation incomplète', 'Reset incomplete'),
     f'{NOM}-premier': ('Mise en service incomplète', 'First setup incomplete'),
     f'{NOM}-mdp-appliance': ('Mot de passe de l\'appliance à changer', 'Appliance password to change'),
 }
@@ -774,7 +847,7 @@ def sain(attente: int = 600) -> int:
                 return 0
             except Exception as x:  # noqa: BLE001 - nouvel essai
                 dernier = str(x)[:200]
-        time.sleep(5)
+        time.sleep(1)
     print(f'{NOM} non sain après {attente} s : {dernier}', flush=True)
     return 1
 
@@ -807,10 +880,10 @@ def occupe_appli(complet: bool = True, voie: str = '') -> tuple[list[str], list[
 
 def operations_en_cours(pour: str = '') -> list[str]:
     """Opérations qu'un redémarrage interromprait : mise à jour par image, mise en service en cours, celles que l'appli
-    déclare impossibles à couper."""
+    déclare impossibles à couper, ses travaux intouchables."""
     from . import voie
     return (['mise à jour par image'] if maj_en_cours() else []) \
-        + (['mise en service d\'une mise à jour'] if voie.en_pause() and not voie.arret_accorde() else []) + occupe_appli(voie=pour)[0]
+        + (['mise en service d\'une mise à jour'] if voie.en_pause() and not voie.arret_accorde() else []) + list(dict.fromkeys(voie.annonces_intouchables() + occupe_appli(voie=pour)[0]))
 
 
 def redemarrage_permis() -> None:
@@ -967,7 +1040,7 @@ def admin_initial_controle() -> None:
 def reset_admin() -> tuple[str, str]:
     """<appli>-ctl reset-admin (session de root à la console, ou machine dépannée depuis l'ISO) : nouveau mot de passe de l'appliance
     affiché sur la console jusqu'à son changement ; comptes administrateurs locaux de l'interface effacés et sessions
-    fermées (ksocle, sous le compte du service), nouveau code d'enrôlement. Rend (mot de passe, code)."""
+    fermées (ksocle, sous le compte du service), nouveau code de premier accès. Rend (mot de passe, code)."""
     mdp = secrets.token_urlsafe(15)
     confirmation_definir(mdp, 'reset-admin')
     ecrire_json(ADMIN_INITIAL, {'mdp': mdp, 'ts': int(time.time()), 'origine': 'reset-admin'})
@@ -975,8 +1048,7 @@ def reset_admin() -> tuple[str, str]:
     m = CODE_RE_ENROL.search(p.stdout or '')
     code = m.group(1) if p.returncode == 0 and m else ''
     if not code:
-        print(f'reset-admin : comptes de l\'interface non réinitialisés : {(p.stderr or p.stdout or "").strip()[-300:]}',
-              file=sys.stderr)
+        print(f'reset-admin : comptes de l\'interface non réinitialisés : {raison(p)}', file=sys.stderr)
     else:
         sceller_acces_console(True)           # avant le redémarrage du service, qui compare la base à cette copie
     _run(['systemctl', 'try-restart', SERVICE], 60)
@@ -987,39 +1059,49 @@ def reset_admin() -> tuple[str, str]:
 
 
 # ============================================================================================== bannière, TLS
-def banniere() -> None:
-    e = lire_json_sans_lien(ETAT) or {}
-    a = lire_json_sans_lien(ADMIN_INITIAL) or {}
-    adr = e.get('adresse')
-    lg = ['', f'{NOM} {_version()} - appliance immuable',
-          f'Interface / web interface : https://{adr}/' if adr else 'Interface / web interface : https://\\4/']
-    if D.banniere:
-        lg += D.banniere(adr)
-    emp = empreinte_certificat()
-    if emp:
-        lg.append(f'Certificat (SHA-256) : {emp}')
-    u = e.get('admin_user')
+def _accueil() -> dict[str, list[list[str]]]:
+    """Lignes de l'écran d'accueil, par langue : [libellé, valeur]. Adresse de l'interface et état de la machine : affichés par le socle."""
+    if os.path.exists(REINIT_INACHEVEE):                 # aucun compte ni code : l'interface est fermée
+        return {'fr': [['Réinitialisation', 'INCOMPLÈTE, interface fermée'], ['À faire', 'redémarrer : elle recommence'],
+                       ['Si elle échoue encore', 'menu, Réinitialiser, données effacées']],
+                'en': [['Reset', 'INCOMPLETE, interface closed'], ['To do', 'restart: it runs again'],
+                       ['If it fails again', 'menu, Reset, data erased']]}
+    etat, l = lire_json_sans_lien(ETAT) or {}, []
+    u = etat.get('admin_user')
     if isinstance(u, str) and ADMIN_USER_RE.fullmatch(u):
-        lg.append(f'Compte administrateur, interface web et cette console / administrator account, web interface and this console : {u}')
+        l.append(('Compte', 'Account', u, u))
     # demandé au service en marche seulement : avant, le compte du déploiement n'est pas encore créé et la base peut être en
     # cours de migration ; `sain` relit la bannière dès que le service répond
-    refus = lire_json_sans_lien(SETUP_REFUSE)
-    if refus:
-        lg.append(f'Fichier de setup refuse / setup file rejected : {str(refus.get("en"))[:400]}')
+    connu = str((lire_json_sans_lien(CODE) or {}).get('code') or '')
     code = code_enrolement() if _etat_service(SERVICE) == 'active' else None
     if code is None:                      # service relancé ou muet : le dernier code connu reste affiché
-        code = str((lire_json_sans_lien(CODE) or {}).get('code') or '')
-    elif code != str((lire_json_sans_lien(CODE) or {}).get('code') or ''):
+        code = connu
+    elif code != connu:
         ecrire_json(CODE, {'code': code})
     if code:
-        lg.append(f'Code d\'enrolement / enrolment code : {code}')
-    if isinstance(a.get('mdp'), str):
-        lg.append(f'Mot de passe de l\'appliance / appliance password : {a["mdp"]}   (a changer / to change : '
-                  'Systeme immuable)')
-    lg += ['Shell et SSH de root : fermes, a ouvrir pour une duree / root shell and SSH: closed, opened for a time '
-           '(Systeme immuable > Acces systeme / Immutable system > System access)',
-           f'Mot de passe oublie / forgotten password : root ou ISO, Depanner / or ISO, Troubleshoot, puis / then "{NOM}-ctl reset-admin"', '']
-    ecrire_sur(ISSUE, '\n'.join(lg) + '\n', 0o600)     # lue par agetty (root) seulement
+        l.append(('Code de premier accès', 'First access code', code, code))
+    mdp = (lire_json_sans_lien(ADMIN_INITIAL) or {}).get('mdp')
+    if isinstance(mdp, str):
+        l.append(('Mot de passe initial', 'Initial password', mdp, mdp))
+    if emp := empreinte_certificat():
+        l.append(('Certificat (SHA-256)', 'Certificate (SHA-256)', emp, emp))
+    if refus := lire_json_sans_lien(SETUP_REFUSE):
+        l.append(('Fichier de setup refusé', 'Setup file rejected', str(refus.get('fr'))[:200], str(refus.get('en'))[:200]))
+    propres = (D.banniere(etat.get('adresse')) if D.banniere else None) or {}
+    return {'fr': [[f, v] for f, _, v, _ in l] + [list(x) for x in propres.get('fr', ())],
+            'en': [[e, v] for _, e, _, v in l] + [list(x) for x in propres.get('en', ())]}
+
+
+def banniere() -> None:
+    """Accueil de la console réécrit d'un seul coup. Il porte un code ou un mot de passe : root seul, jamais le journal."""
+    from . import cycle
+    a = _accueil()
+    ecrire_sur(ACCUEIL, json.dumps(a, ensure_ascii=False), 0o600)
+    try:
+        langue = _format().langue(cycle.courante())
+    except (OSError, ValueError):
+        langue = 'fr'
+    ecrire_sur(ISSUE, '\n'.join(['', f'{NOM} {_version()}', 'https://\\4/', *(' : '.join(x) for x in a[langue]), '', '']), 0o600)
     if os.environ.get('SOCLE_APPLI_ACTIF') != '1':
         # Relecture seulement, jamais de relance de getty@tty1 : la console du socle y tourne et appelle ce code (essai
         # réseau, reset-admin) ; la relancer la tuerait en pleine application. Elle relit la bannière toutes les 5 s.
@@ -1051,7 +1133,7 @@ def certificat(noms: list[str]) -> bool:
               '-days', '825', '-subj', f'/CN={noms[0] if noms else NOM}/O={NOM} appliance',
               '-addext', 'subjectAltName=' + ','.join(san), '-keyout', k + '.tmp', '-out', c + '.tmp'], 60)
     if p.returncode:
-        raise RuntimeError(f'certificat : {p.stderr.strip()[-300:]}')
+        raise RuntimeError(f'certificat : {raison(p)}')
     for f, m in ((k + '.tmp', 0o640), (c + '.tmp', 0o644)):
         os.chown(f, 0, GID)
         os.chmod(f, m)
@@ -1194,7 +1276,7 @@ def integrite_hors_processus() -> dict:
     try:
         r = json.loads(p.stdout)
     except ValueError:
-        raise RuntimeError(f'contrôle d\'intégrité : réponse illisible ({(p.stderr or p.stdout)[-300:]})') from None
+        raise RuntimeError(f'contrôle d\'intégrité : réponse illisible ({raison(p)})') from None
     if not isinstance(r, dict) or 'ok' not in r:
         raise RuntimeError('contrôle d\'intégrité : réponse inattendue')
     return r
@@ -1282,6 +1364,13 @@ def _textes(v, nombre: int, longueur: int) -> list[str]:
 
 
 REINITIALISATIONS = ('reglages', 'donnees')
+REINIT_INACHEVEE = os.path.join(RUN, 'reinit-inachevee')          # posé par `premier` : accueil de la console
+
+
+def reinit_en_attente() -> bool:
+    """La marque du socle ne part qu'une fois tout effacé : encore là au démarrage, la réinitialisation n'est pas finie. Le service
+    ne démarre pas (ConditionPathExists de son unité) ; le socle recommence au démarrage suivant."""
+    return os.path.lexists(os.path.join(socle().CONF, 'reinit.json'))
 
 
 def _choix_reinit(v) -> str:
@@ -1312,12 +1401,10 @@ def reinitialisation(a: list[str]) -> int:
         except (OSError, subprocess.TimeoutExpired) as e:
             p = subprocess.CompletedProcess([], 1, '', type(e).__name__)
         if p.returncode:
-            print(f'réglages et comptes non effacés : {(p.stderr or p.stdout or "").strip()[-300:]}', file=sys.stderr)
+            print(f'réglages et comptes non effacés : {raison(p)}', file=sys.stderr)
             return 1
     for d in (ETC, TLS, COUPURE_DIR):
-        if os.path.isdir(d) and not os.path.islink(d):
-            for e in os.scandir(d):                       # le contenu seulement : le dossier est monté depuis le disque de données
-                shutil.rmtree(e.path) if e.is_dir(follow_symlinks=False) else os.unlink(e.path)
+        vider(d)                                          # le contenu seulement : le dossier est monté depuis le disque de données
     journal('réglages et comptes effacés, données gardées', 'auth.notice')
     return 0
 
@@ -1334,7 +1421,54 @@ def permis(uid: int, action: str) -> bool:
     return uid in (0, UID) and action in actions_connues() and (uid == 0 or action not in ACTIONS_APPELANTS)
 
 
+# actions qu'aucun arrêt n'interrompt
+INTOUCHABLES = {'config_retour': 'retour de la configuration', 'config_remettre': 'retour de la configuration', 'distante_reprendre': 'retour de la configuration',
+                'reinstaller': 'réinstallation de la machine', 'maj_activer': 'mise en service d\'une mise à jour', 'basculer': 'redémarrage sur l\'autre version'}
+ACTIONS_EN_COURS: dict = {}                            # {fil: (libellé, début)}, en mémoire du seul moteur : rien n'en reste s'il meurt
+ACTION_MAX = 2 * 3600                                  # figée depuis plus longtemps : n'empêche plus l'arrêt
+
+
+def actions_intouchables() -> list[str]:
+    return [fr for fr, debut in list(ACTIONS_EN_COURS.values()) if time.monotonic() - debut < ACTION_MAX]
+
+
 def op(action: str, **a):
+    libelle = INTOUCHABLES.get(action) or (D.actions_intouchables.get(action) or ('',))[0]
+    if not libelle:
+        return _op(action, **a)
+    fil = threading.get_ident()
+    ACTIONS_EN_COURS[fil] = (libelle, time.monotonic())
+    try:
+        return _op(action, **a)
+    finally:
+        ACTIONS_EN_COURS.pop(fil, None)
+
+
+def _arreter(a: dict, quoi: str, lancer, vers: str = ''):
+    """Redémarrage complet ou extinction, mot de passe déjà vérifié : issue toujours ouverte, même travail bloqué ou service compromis,
+    mais jamais par surprise (`forcer`), et jamais au milieu de ce qui laisserait la machine à moitié écrite (voie.intouchables)."""
+    from . import voie
+
+    def permis():
+        ici = list(dict.fromkeys(voie.intouchables(verrou=True)))
+        if ici:
+            raise Refus(f'{", ".join(ici)} : attendre la fin, ni extinction ni redémarrage avant (travail figé : redémarrer depuis la console)')
+    permis()
+    if a.get('forcer') is not True:
+        occupe = voie.occupe(voie=vers)[0]
+        if occupe:
+            raise Refus(f'{", ".join(occupe)} : {quoi} l\'interromprait (à confirmer)')
+    posee = voie.suspendre_avant_arret()
+    try:
+        permis()                               # relu une fois les travaux suspendus : une restauration commencée juste avant se voit
+        return lancer()
+    except BaseException:
+        if posee:
+            voie.annuler_arret()
+        raise
+
+
+def _op(action: str, **a):
     """Opération de la page Système immuable (liste fermée, arguments validés ici). Les actions qui écrivent ou
     redémarrent passent sous le verrou global ; les actions sensibles sont confirmées par le mot de passe de
     l'appliance, vérifié ici (socle.confirmer → verificateur)."""
@@ -1430,7 +1564,7 @@ def op(action: str, **a):
         return {'id': _distante(a), 'differences': s.distantes_differences(_distante(a))}
     if action == 'voie_etat':
         occupe, bloques = voie.occupe()
-        return {**s.voie_etat(), 'occupe': occupe, 'bloques': bloques, 'pause': bool(voie.en_pause())}
+        return {**s.voie_etat(), 'occupe': occupe, 'bloques': bloques, 'pause': bool(voie.en_pause()), 'intouchables': list(dict.fromkeys(voie.intouchables()))}
     if action == 'voie_decision':
         return s.voie_decision(_voie(a.get('voie')))
     if action == 'maj_activer':
@@ -1441,23 +1575,17 @@ def op(action: str, **a):
         voie.exiger_ouvert()
         return s._acces().reinitialiser(_choix_reinit(a.get('choix')), _auteur(a.get('auteur')), _conf(a))
     if action == 'redemarrage_complet':
-        # issue toujours ouverte, même travail bloqué ou service compromis : sans verrou ni crochet, mais jamais par surprise
         confirmer_fort(a, 'redémarrage complet')
-        if a.get('forcer') is not True:
-            occupe = voie.occupe()[0] + (['mise en service d\'une mise à jour'] if voie.en_pause() else [])
-            if occupe:
-                raise Refus(f'{", ".join(occupe)} : le redémarrage complet l\'interromprait (à confirmer)')
-        return s.redemarrage_complet(_conf(a))
+        return _arreter(a, 'le redémarrage complet', lambda: s.redemarrage_complet(_conf(a)))
     if action == 'eteindre':
         confirmer_fort(a, 'extinction')
-        if a.get('forcer') is not True:
-            occupe = voie.occupe(voie='complet')[0] + (['mise en service d\'une mise à jour'] if voie.en_pause() else [])
-            if occupe:
-                raise Refus(f'{", ".join(occupe)} : l\'extinction l\'interromprait (à confirmer)')
-        journal(f'extinction demandée par {_auteur(a.get("auteur"))}', 'auth.notice')
-        if os.environ.get('SOCLE_APPLI_ACTIF') != '1' and _run(['systemctl', 'poweroff', '--no-block'], 30).returncode:
-            raise Refus('extinction refusée par systemd')
-        return {'extinction': True}
+
+        def eteindre():
+            journal(f'extinction demandée par {_auteur(a.get("auteur"))}', 'auth.notice')
+            if os.environ.get('SOCLE_APPLI_ACTIF') != '1' and _run(['systemctl', 'poweroff', '--no-block'], 30).returncode:
+                raise Refus('extinction refusée par systemd')
+            return {'extinction': True}
+        return _arreter(a, 'l\'extinction', eteindre, 'complet')
     if action in ACTIONS_APPELANTS:
         with serialise('appelants'):           # la pause attend la fin de l'action commencée (voie._poser)
             voie.exiger_ouvert()

@@ -39,4 +39,7 @@ declarer(
     # de le décider ; il retarde le nettoyage planifié de 6 h au plus (36 essais de 10 min, la limite du socle), puis passe en
     # pause au redémarrage et un administrateur le reprend (le BMC finit seul une écriture commencée)
     travaux={'plan': Travail('mise à jour de micrologiciels en cours', 'firmware update in progress', None),
-             'sauvegarde': Travail('sauvegarde en cours', 'backup in progress', 6 * 3600)}, reports_max=36)
+             'sauvegarde': Travail('sauvegarde en cours', 'backup in progress', 6 * 3600)}, reports_max=36,
+    # ni redémarrage ni extinction demandés au milieu, même forcés ; sans durée déclarée : 4 h sans étape franchie (ksocle), plus que la plus
+    # longue (2 h, executeur.DELAIS) ; la pause entre deux vagues peut durer davantage, rien n'est alors en cours sur un serveur
+    intouchables=('plan',))

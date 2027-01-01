@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -198,7 +199,7 @@ def lancer_execution(pid: int) -> None:
             try:
                 while True:
                     try:
-                        Execution(contexte_execution(), pid).derouler()
+                        Execution(dataclasses.replace(contexte_execution(), avance=fermer.avance), pid).derouler()
                     except Exception:  # noqa: BLE001
                         log.exception("exécution du plan %s", pid)
                         base.ecrire("UPDATE plans SET etat='arrete', erreur_cle='plan.erreur', erreur=?, fin=? WHERE "

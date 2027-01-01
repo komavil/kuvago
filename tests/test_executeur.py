@@ -3,11 +3,12 @@
 avant tout envoi, envoi puis versions relues, sortie de maintenance ; premier échec = arrêt et retour arrière
 proposable ; certificat du BMC changé après sa mise à jour = pause jusqu'à réapprobation ; arrêt demandé ;
 confirmation après la vague pilote ; fichier altéré jamais envoyé."""
+import dataclasses
 import os
 
 import pytest
 from app.db import dj
-from app.executeur import Contexte, Execution, Horloge
+from app.executeur import DELAIS, Contexte, Execution, Horloge
 
 from aides import FauxBMC, FauxHV, FauxHVAutonome, HorlogeTest, Monde
 
@@ -365,3 +366,20 @@ def test_hote_autonome_invite_qui_ne_s_arrete_pas_rien_force_rien_envoye(tmp_pat
     assert b.hv[sid].gestes == [("arreter", [100, 200])] and b.bmc[sid].envois == []
     journal = " | ".join(x["message"] for x in b.m.plans.journal(pid))
     assert "non relancés" in journal and "VM 100 web" in journal
+
+
+def test_etapes_franchies_annoncees_jamais_l_attente(tmp_path):
+    """Travail intouchable : sa durée repart à chaque étape écrite au journal, pas à chaque relecture d'une tâche figée."""
+    b = Banc(tmp_path, n=1)
+    pid, n = b.plan([b.m.paquet("bios", "1.12.0")]), []
+    x = Execution(dataclasses.replace(b.contexte(), avance=lambda: n.append(1)), pid)
+    lignes = lambda: b.m.base.un("SELECT count(*) AS n FROM journal WHERE plan_id=?", (pid,))["n"]      # noqa: E731
+    debut = lignes()
+    assert x.derouler() == "fini" and len(n) == lignes() - debut > 5
+    avant, tours = len(n), iter([None] * 20 + [True])
+    x.attendre("installation", lambda: next(tours), 3600)
+    assert len(n) == avant
+
+
+def test_etape_la_plus_longue_tient_dans_la_protection():
+    assert max(v for k, v in DELAIS.items() if k != "identite") < 4 * 3600      # limite de ksocle ; identité : plan en pause, rien d'annoncé

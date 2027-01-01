@@ -4,7 +4,7 @@
 # ou le bouton de la page Mises à jour (service ksocle-maj, profil maj, plus bas).
 # Interface : http://127.0.0.1:${KUVAGO_PORT_HTTP} (HTTP clair : mettre un reverse-proxy TLS devant ; pour écouter
 # sur toutes les cartes, KUVAGO_ECOUTE_HTTP=0.0.0.0 en connaissance de cause).
-# Premier accès : assistant de premier démarrage, code d'enrôlement dans `docker logs kuvago` (ou compte créé depuis
+# Premier accès : assistant de premier démarrage, code de premier accès dans `docker logs kuvago` (ou compte créé depuis
 # le secret kuvago_admin_password). Secours : docker exec kuvago kuvago-ctl reset-admin
 # Clé maîtresse du coffre (identifiants des équipements inventoriés) : créée dans <données>/secrets/ au premier
 # démarrage, ou fournie par le secret kuvago_cle_maitre (KUVAGO_CLE_MAITRE_FILE).

@@ -76,4 +76,6 @@ def test_service_peut_lancer_gpg_et_gpgv():
 
 
 def test_plan_jamais_tenu_pour_bloque():
-    assert D.travaux['plan'].duree is None and D.reports_max == 36 and D.actions == ('plan_viser',)
+    assert D.travaux['plan'].duree is None and D.reports_max == 36 and D.actions == ('plan_viser',) and D.intouchables == ('plan',)
+    from ksocle.appliance import voie
+    assert voie.INTOUCHABLE_MAX == 4 * 3600                 # tests/test_executeur.py : plus que la plus longue étape
