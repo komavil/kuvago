@@ -8,6 +8,10 @@
 **Updates server firmware**, in small groups, and stops at the first failure.
 Version 0.0.1-alpha. *[Français](README.fr.md)*
 
+| Dashboard | Update plan |
+|---|---|
+| ![Dashboard](docs/images/dashboard-en-dark.png) | ![Update plan](docs/images/plan-en-dark.png) |
+
 ## Install
 
 [Latest release](https://github.com/komavil/kuvago/releases)

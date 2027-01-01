@@ -8,6 +8,10 @@
 **Met à jour les micrologiciels des serveurs**, par petits groupes, avec arrêt au premier échec.
 Version 0.0.1-alpha. *[English](README.md)*
 
+| Tableau de bord | Plan de mise à jour |
+|---|---|
+| ![Tableau de bord](docs/images/dashboard-fr-dark.png) | ![Plan de mise à jour](docs/images/plan-fr-dark.png) |
+
 ## Installation
 
 [Dernière version](https://github.com/komavil/kuvago/releases)
