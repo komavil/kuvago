@@ -130,7 +130,10 @@ verifier_temoin(coffre, base)
 TYPES = charger()
 appli = Appli.depuis_env("kuvago", VERSION, base=DONNEES / "socle.sqlite")
 appli.confirmer_acces = True             # identité redemandée pour ouvrir un accès, changer ou lire une sauvegarde
+appli.corps_max = MAX_CORPS
 socle = Socle(appli, surveillance.TITRES)
+# paquet (TAILLE_MAX) et matrice (compat.LIMITE_FICHIER) : ces deux routes comptent elles-mêmes
+socle.envois |= {"/api/v1/uploads": None, "/api/v1/matrices": None}
 
 
 def reglages() -> dict:

@@ -18,3 +18,6 @@ Première version publique.
 - **Langues** : français, anglais
 - **Mise à jour d'un serveur** jamais interrompue par un redémarrage demandé
 - **Console** : accueil court, une langue à la fois
+- **Groupes Active Directory** à saisir par leur nom de compte (sAMAccountName) ou leur DN
+- **Connexion unique (OIDC)** : session de 4 heures au plus
+- **Double authentification** : mot de passe demandé pour l'activer ou la retirer
