@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+**by [Komavil](https://komavil.eu)** · [GitHub](https://github.com/komavil) · [YouTube](https://www.youtube.com/@komavil)
+
 **Met à jour les micrologiciels des serveurs**, par petits groupes, avec arrêt au premier échec.
 Version 0.0.1-alpha. *[English](README.md)*
 
