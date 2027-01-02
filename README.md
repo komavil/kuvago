@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+**by [Komavil](https://komavil.eu)** · [GitHub](https://github.com/komavil) · [YouTube](https://www.youtube.com/@komavil)
+
 **Updates server firmware**, in small groups, and stops at the first failure.
 Version 0.0.1-alpha. *[Français](README.fr.md)*
 
